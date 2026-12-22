@@ -1,0 +1,316 @@
+{
+  "name": "Invoice  Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\nfor (const item of $input.all()) {\n  // Grab the extracted PDF text\n  const pdfText = item.json.text || item.json.content || '';\n\n  // Grab Drive file metadata carried from the trigger\n  const driveData = item.json;\n\n  results.push({\n    json: {\n      emailId: driveData.id || driveData.name || 'drive_' + Date.now(),\n      from: driveData.owners?.[0]?.emailAddress || 'drive-upload',\n      subject: driveData.name || 'Invoice PDF',\n      date: driveData.createdTime || new Date().toISOString(),\n      filename: driveData.name || 'invoice.pdf',\n      pdfText: pdfText\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "40768100-aea3-4fa5-85a3-83d3ca931676",
+      "name": "04 | Code Split PDF Attachments into Items",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1824,
+        608
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.message?.content || $json.text || '{}';\nlet inv;\ntry {\n  inv = JSON.parse(raw);\n} catch(e) {\n  inv = {\n    invoice_number: null,\n    vendor_name: 'Unknown',\n    invoice_date: null,\n    due_date: null,\n    amount_due: null,\n    currency: null,\n    status: 'unclear',\n    line_items_summary: 'Parse error'\n  };\n}\n\nconst prev = $('04 | Code Split PDF Attachments into Items').item.json;\nconst today = new Date();\nconst dueDate = inv.due_date ? new Date(inv.due_date) : null;\nconst isOverdue = dueDate && inv.status === 'unpaid' && dueDate < today;\n\nreturn [{ json: {\n  emailId: prev.emailId,\n  filename: prev.filename,\n  from: prev.from,\n  subject: prev.subject,\n  email_date: prev.date,\n  invoice_number: inv.invoice_number,\n  vendor_name: inv.vendor_name,\n  invoice_date: inv.invoice_date,\n  due_date: inv.due_date,\n  amount_due: inv.amount_due,\n  currency: inv.currency || 'USD',\n  status: inv.status,\n  is_overdue: isOverdue,\n  line_items_summary: inv.line_items_summary,\n  processed_at: new Date().toISOString()\n} }];"
+      },
+      "id": "3bfcca0c-c5fa-4268-ae2e-9fe17fb83ecc",
+      "name": "07 | Code Parse and Enrich Invoice Data",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        2448,
+        608
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        }
+      },
+      "id": "3d704d7d-2944-402a-ae32-317a012d4226",
+      "name": "08 | Google Sheets Append to Invoice Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2816,
+        576
+      ],
+      "typeVersion": 4
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "text": "=:warning: *Overdue Invoice Alert*\n\n*Vendor:* {{ $json.vendor_name }}\n*Invoice #:* {{ $json.invoice_number }}\n*Amount Due:* {{ $json.amount_due }} {{ $json.currency }}\n*Due Date:* {{ $json.due_date }}\n*Status:* {{ $json.status.toUpperCase() }}\n\n*Line Items:* {{ $json.line_items_summary }}\n\nPlease review and action immediately.",
+        "otherOptions": {}
+      },
+      "id": "211298d1-ac7d-4346-99fd-b7623c45df6d",
+      "name": "10 | Slack Alert Finance on Overdue Invoices",
+      "type": "n8n-nodes-base.slack",
+      "position": [
+        2816,
+        800
+      ],
+      "webhookId": "d54c6492-0850-42bc-9be2-063cc6520180",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all();\nconst total = allItems.length;\nconst paid = allItems.filter(i => i.json.status === 'paid').length;\nconst unpaid = allItems.filter(i => i.json.status === 'unpaid').length;\nconst overdue = allItems.filter(i => i.json.is_overdue).length;\nconst totalAmount = allItems.reduce((sum, i) => sum + (i.json.amount_due || 0), 0);\n\nreturn [{ json: {\n  report_date: new Date().toISOString().split('T')[0],\n  total_invoices: total,\n  paid_count: paid,\n  unpaid_count: unpaid,\n  overdue_count: overdue,\n  total_amount: totalAmount.toFixed(2),\n  summary_text: `Weekly Invoice Report: ${total} invoices processed. Paid: ${paid}, Unpaid: ${unpaid}, Overdue: ${overdue}. Total value: $${totalAmount.toFixed(2)}`\n} }];"
+      },
+      "id": "df1e00e6-09f6-466c-98a7-e2e610ad631c",
+      "name": "11 | Code Generate Weekly Summary Stats",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        2832,
+        384
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "sendTo": "user@example.com",
+        "subject": "=Weekly Invoice Reconciliation Report {{ $json.report_date }}",
+        "message": "=Hi Finance Team,\n\nHere is the weekly invoice reconciliation summary:\n\nTotal Invoices Processed: {{ $json.total_invoices }}\nPaid: {{ $json.paid_count }}\nUnpaid: {{ $json.unpaid_count }}\nOverdue: {{ $json.overdue_count }}\nTotal Value: ${{ $json.total_amount }}\n\nAll invoice data has been logged to the Invoice Tracker Google Sheet.\nOverdue invoices have been flagged in the #finance Slack channel.\n\nBest regards,\nAutomated Finance Bot",
+        "options": {}
+      },
+      "id": "462a857b-a73a-45b7-8c4b-cae68f3fdc47",
+      "name": "12 | Gmail Email Weekly Report to Finance",
+      "type": "n8n-nodes-base.gmail",
+      "position": [
+        3104,
+        384
+      ],
+      "webhookId": "04dff77d-5920-4b83-82f2-fbbcd8537a97",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "options": {}
+      },
+      "id": "53719b09-efca-451c-86bc-be8e3c83af51",
+      "name": "Download file1",
+      "type": "n8n-nodes-base.googleDrive",
+      "position": [
+        1232,
+        608
+      ],
+      "typeVersion": 3
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "id": "2e876e9f-5349-4d06-87f5-b92174bf95be",
+      "name": "Extract from File1",
+      "type": "n8n-nodes-base.extractFromFile",
+      "position": [
+        1408,
+        608
+      ],
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Filename: {{ $json.filename }}\nUploaded by: {{ $json.from }}\nFile date: {{ $json.date }}\n\n--- PDF CONTENT START ---\n{{ $json.pdfText }}\n--- PDF CONTENT END ---\n\nExtract all invoice data from the content above and return it as JSON.",
+        "options": {
+          "systemMessage": "You are a precise invoice data extraction engine. You will be given the full text content of a PDF invoice along with basic file metadata. Your only job is to extract structured invoice data and return it as valid JSON.\n\nRules:\n- Return ONLY raw JSON. No markdown, no code blocks, no explanation, no preamble.\n- If a field cannot be found or is ambiguous, return null for that field.\n- For status: return \"paid\" if there is clear evidence of payment, \"unpaid\" if an amount is owed, \"unclear\" if you cannot determine.\n- For currency: detect from symbols ($, €, £, ৳) or written codes (USD, EUR, GBP, BDT). Default to null if not found.\n- For dates: always convert to YYYY-MM-DD format regardless of how they appear in the document.\n- For amount_due: return a plain number only, no currency symbols, no commas. Example: 1500.00\n- For line_items_summary: write a single short sentence describing what was billed. Example: \"3 months of cloud hosting and 1 setup fee.\"\n\nReturn this exact structure:\n{\n  \"invoice_number\": \"<string or null>\",\n  \"vendor_name\": \"<string or null>\",\n  \"invoice_date\": \"<YYYY-MM-DD or null>\",\n  \"due_date\": \"<YYYY-MM-DD or null>\",\n  \"amount_due\": <number or null>,\n  \"currency\": \"<USD|BDT|EUR|GBP or null>\",\n  \"status\": \"paid | unpaid | unclear\",\n  \"line_items_summary\": \"<string or null>\"\n}"
+        }
+      },
+      "id": "a819dc84-625a-46c0-9a16-48df8318af59",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "position": [
+        2032,
+        608
+      ],
+      "typeVersion": 3.1
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "9d2bcf80-3af7-4c4b-8b92-9e9e9baa4cca",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "position": [
+        2064,
+        752
+      ],
+      "typeVersion": 1.3
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "id": "7c549ca7-a008-4493-9de7-f657536064c8",
+      "name": "Google Drive Trigger1",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "position": [
+        1040,
+        608
+      ],
+      "typeVersion": 1
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "07 | Code Parse and Enrich Invoice Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file1": {
+      "main": [
+        [
+          {
+            "node": "Extract from File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File1": {
+      "main": [
+        [
+          {
+            "node": "04 | Code Split PDF Attachments into Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive Trigger1": {
+      "main": [
+        [
+          {
+            "node": "Download file1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "07 | Code Parse and Enrich Invoice Data": {
+      "main": [
+        [
+          {
+            "node": "08 | Google Sheets Append to Invoice Log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "11 | Code Generate Weekly Summary Stats",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "10 | Slack Alert Finance on Overdue Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11 | Code Generate Weekly Summary Stats": {
+      "main": [
+        [
+          {
+            "node": "12 | Gmail Email Weekly Report to Finance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "04 | Code Split PDF Attachments into Items": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ad401074-7e9e-4a4b-8f6b-52857876e383",
+  "meta": {
+    "templateId": "15838",
+    "instanceId": "c848bead82a65b4dc57563212508eedcc412581b63025f3644adaa2c9eae5372"
+  },
+  "nodeGroups": [],
+  "id": "7Y556PkuP9F3wa20",
+  "tags": []
+}
